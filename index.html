@@ -11,28 +11,294 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="manifest" href="manifest.json">
 <style>
-  html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none}
-  iframe{border:0;width:100%;height:100vh;height:100dvh;display:block;position:relative}
-  .loading{position:fixed;top:45%;width:100%;text-align:center;font:14px sans-serif;color:#888}
+  /* 画面全体は固定して、中身だけをスクロールさせる */
+  html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+  body{font-family:sans-serif;box-sizing:border-box;padding:10px 12px;display:flex;flex-direction:column}
+  #register,#confirm,#done{flex:1;min-height:0;overflow:auto}
+  #calendar:not(.hide){flex:1;min-height:0;display:flex;flex-direction:column}
+  #calendar h3{margin:8px 0}
+  #bookings{flex:none;max-height:28%;overflow:auto}
+  #bookings h3{margin:4px 0}
+  #msg{flex:none;margin:6px 0 0;font-size:14px}
+  #msg:empty{display:none}
+  input,select{display:block;width:100%;box-sizing:border-box;font-size:16px;padding:10px;margin:4px 0 14px}
+  .main{display:block;width:100%;font-size:16px;padding:12px;border:0;border-radius:8px;background:#e0467c;color:#fff;margin-top:8px}
+  .sub{font-size:13px;border:0;background:none;color:#666;text-decoration:underline;padding:8px 6px}
+  .card{border:1px solid #e0467c;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px}
+  .banner{background:#fff0f5;border-radius:8px;padding:8px 10px;margin:8px 0;font-size:14px}
+  .wrap{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;border:1px solid #ddd}
+  table{border-collapse:separate;border-spacing:0;text-align:center}
+  th,td{border-right:1px solid #eee;border-bottom:1px solid #eee;min-width:52px;height:40px;font-size:13px;background:#fff}
+  tr:first-child th{position:sticky;top:0;background:#f5f5f5;z-index:1}
+  th:first-child{position:sticky;left:0;background:#f5f5f5}
+  tr:first-child th:first-child{z-index:2}
+  td button{width:100%;height:40px;border:0;background:none;color:#e0467c;font-size:18px}
+  .x{color:#bbb}
+  .hide{display:none}
+  .title{flex:none;margin:-10px -12px 8px;padding:12px;background:#e0467c;color:#fff;font-size:16px;font-weight:bold;text-align:center}
+  .actions{display:flex;gap:8px;margin-top:8px}
+  .actions button{flex:1;font-size:16px;font-weight:bold;padding:12px 4px;border-radius:8px;border:2px solid #e0467c}
+  .actions .change{background:#e0467c;color:#fff}
+  .actions .remove{background:#fff;color:#e0467c}
+  .week{border-left:3px solid #999}
 </style>
 </head>
 <body>
-<div class="loading">読み込み中…</div>
-<iframe title="打ち合わせ予約" src="https://script.google.com/macros/s/AKfycbyl1vgHtv66SXiyo9K7HarzXNbSi9e3xMvCBSCfch3u2WC7QYr1fDxnc81Luin_goaBxw/exec"></iframe>
+  <div class="title">CIRCUS 佐藤との打ち合わせ予約</div>
+  <div id="register" class="hide">
+    <h3>はじめに登録をお願いします</h3>
+    <label>店名<input id="shop" maxlength="40"></label>
+    <label>エリア<select id="area"></select></label>
+    <label>お名前<input id="name" maxlength="40"></label>
+    <button class="main" onclick="register()">登録して日時を選ぶ</button>
+  </div>
+
+  <div id="calendar" class="hide">
+    <div><span id="who"></span><button class="sub" onclick="showRegister()">変更</button></div>
+    <div id="bookings"></div>
+    <div id="changing" class="banner hide">
+      <span id="changingText"></span>
+      <button class="sub" onclick="stopChange()">変更をやめる</button>
+    </div>
+    <h3 id="heading"></h3>
+    <div id="table" class="wrap"></div>
+  </div>
+
+  <div id="confirm" class="hide">
+    <h3 id="question"></h3>
+    <p id="picked"></p>
+    <button class="main" id="ok"></button>
+    <button class="sub" onclick="show('calendar')">戻る</button>
+  </div>
+
+  <div id="done" class="hide">
+    <h3 id="doneTitle"></h3>
+    <p id="doneText"></p>
+    <button class="main" onclick="loadSlots()">カレンダーに戻る</button>
+  </div>
+
+  <p id="msg"></p>
+
 <script>
-  // 中の予約画面から頼まれた登録内容を、このページに保存・返却する
+  // 空き状況と予約の受け渡し先（GAS）
+  var API = 'https://script.google.com/macros/s/AKfycbyl1vgHtv66SXiyo9K7HarzXNbSi9e3xMvCBSCfch3u2WC7QYr1fDxnc81Luin_goaBxw/exec';
+  // コード.gs の AREA_GROUPS と同じ並びにする
+  var AREAS = ['歌舞伎町', '新宿', '高田馬場・大久保', '中野', '上野', '綾瀬・竹ノ塚・西新井', '蒲田', '川崎', '川崎中部', '武蔵小杉', '元住吉・綱島', '溝の口', '関内', '福富町', '桜木町', '新横浜', '横浜北部', '上大岡・戸塚', '横浜東部', '大和', 'その他'];
+  var CACHE = 'yoyakuCache'; // 前回の空き状況。開いてすぐ表示するために残す
+  var latest = 0;
   var KEY = 'yoyakuProfile';
-  window.addEventListener('message', function (e) {
-    if (!/^https:\/\/[a-z0-9.-]+\.googleusercontent\.com$/.test(e.origin) || !e.data) return;
-    if (e.data.type === 'yoyaku-save') {
-      try { localStorage.setItem(KEY, JSON.stringify(e.data.profile)); } catch (err) {}
+  var profile = null, days = [], changing = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  AREAS.forEach(function (a) { $('area').add(new Option(a, a)); });
+  profile = read(KEY);
+  if (profile && AREAS.indexOf(profile.area) !== -1) { save(); loadSlots(); } else showRegister();
+
+  function read(name) {
+    try { return JSON.parse(localStorage.getItem(name)); } catch (e) { return null; }
+  }
+
+  function write(name, value) {
+    try { localStorage.setItem(name, JSON.stringify(value)); } catch (e) {}
+  }
+
+  function api(body) {
+    return fetch(API, { method: 'POST', body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); })
+      .catch(function () { throw new Error('通信できませんでした。画面を開き直して「ご予約中」をご確認ください'); })
+      .then(function (j) {
+        if (j.error) throw new Error(j.error);
+        return j.result;
+      });
+  }
+
+  // 端末ごとの合言葉。これが一致する予約だけ、変更・キャンセルできる
+  function newKey() {
+    return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (n) {
+      return ('0' + n.toString(16)).slice(-2);
+    }).join('');
+  }
+
+  function save() {
+    if (!profile.key) profile.key = newKey();
+    write(KEY, profile);
+  }
+
+  function show(id) {
+    ['register', 'calendar', 'confirm', 'done'].forEach(function (v) {
+      $(v).classList.toggle('hide', v !== id);
+    });
+    $('msg').textContent = '';
+  }
+
+  function showRegister() {
+    if (profile) {
+      $('shop').value = profile.shop;
+      $('area').value = profile.area;
+      $('name').value = profile.name;
     }
-    if (e.data.type === 'yoyaku-load') {
-      var profile = null;
-      try { profile = JSON.parse(localStorage.getItem(KEY)); } catch (err) {}
-      e.source.postMessage({ type: 'yoyaku-profile', profile: profile }, e.origin);
+    show('register');
+  }
+
+  function register() {
+    var shop = $('shop').value.trim(), name = $('name').value.trim();
+    if (!shop || !name) { $('msg').textContent = '店名とお名前を入力してください'; return; }
+    profile = { shop: shop, area: $('area').value, name: name, key: profile && profile.key };
+    days = [];
+    save();
+    loadSlots();
+  }
+
+  // 前回の表のうち、明日以降の分だけ使う
+  function cached() {
+    var c = read(CACHE);
+    if (!c || c.area !== profile.area) return null;
+    var now = new Date();
+    var today = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+    c.days = c.days.filter(function (d) { return d.date > today; });
+    return c.days.length ? c : null;
+  }
+
+  function loadSlots(note) {
+    var request = ++latest;
+    show('calendar');
+    $('who').textContent = profile.shop + '（' + profile.area + '） ' + profile.name + '様';
+    $('heading').textContent = changing ? '新しい日時を選んでください' : 'ご希望の日時を選んでください';
+    $('changing').classList.toggle('hide', !changing);
+    $('changingText').textContent = changing ? changing.text + ' の日程変更中' : '';
+    $('bookings').innerHTML = '';
+
+    var before = cached();
+    if (before) {
+      days = before.days;
+      drawBookings(before.bookings);
+      draw();
+      $('msg').textContent = '最新の空き状況を確認中…';
+    } else {
+      $('table').textContent = '読み込み中…（数秒かかります）';
     }
-  });
+
+    api({ action: 'slots', area: profile.area, key: profile.key, changeId: changing && changing.id })
+      .then(function (result) {
+        if (request !== latest) return; // 後から出した読み込みがあれば、そちらを使う
+        days = result.days;
+        if (!changing) write(CACHE, { area: profile.area, days: result.days, bookings: result.bookings });
+        drawBookings(result.bookings);
+        draw();
+        $('msg').textContent = typeof note === 'string' ? note : '';
+      })
+      .catch(function (e) { if (request === latest) fail(e); });
+  }
+
+  function element(tag, text, className) {
+    var el = document.createElement(tag);
+    el.textContent = text;
+    if (className) el.className = className;
+    return el;
+  }
+
+  function drawBookings(list) {
+    $('bookings').innerHTML = '';
+    if (changing || !list.length) return;
+    $('bookings').appendChild(element('h3', 'ご予約中'));
+    list.forEach(function (b) {
+      var card = element('div', '', 'card');
+      card.appendChild(element('div', b.text));
+      if (b.canChange) {
+        var change = element('button', '日程を変更', 'change');
+        change.onclick = function () { changing = b; loadSlots(); };
+        var remove = element('button', 'キャンセル', 'remove');
+        remove.onclick = function () { askCancel(b); };
+        var actions = element('div', '', 'actions');
+        actions.appendChild(change);
+        actions.appendChild(remove);
+        card.appendChild(actions);
+      } else {
+        card.appendChild(element('div', '当日の変更・キャンセルはLINEでご連絡ください'));
+      }
+      $('bookings').appendChild(card);
+    });
+  }
+
+  function stopChange() { changing = null; loadSlots(); }
+
+  function timeLabel(min) { return Math.floor(min / 60) + ':' + ('0' + (min % 60)).slice(-2); }
+
+  function draw() {
+    if (!days.length) { $('table').textContent = '選べる日がありません'; return; }
+    // 週が変わる列に区切り線を入れる（曜日が前の列より戻ったら次の週）
+    var cls = days.map(function (d, j) {
+      return j && '月火水木金'.indexOf(d.week) <= '月火水木金'.indexOf(days[j - 1].week) ? ' week' : '';
+    });
+    var html = '<table><tr><th></th>' + days.map(function (d, j) {
+      return '<th class="' + cls[j] + '">' + d.label + '<br>(' + d.week + ')</th>';
+    }).join('') + '</tr>';
+    for (var i = 0; i < days[0].slots.length; i++) {
+      html += '<tr><th>' + timeLabel(days[0].first + i * days[0].step) + '</th>';
+      for (var j = 0; j < days.length; j++) {
+        html += days[j].slots[i]
+          ? '<td class="' + cls[j] + '"><button onclick="pick(' + j + ',' + i + ')">◎</button></td>'
+          : '<td class="x' + cls[j] + '">×</td>';
+      }
+      html += '</tr>';
+    }
+    // 読み直しても、スクロールの位置はそのままにする
+    var top = $('table').scrollTop, left = $('table').scrollLeft;
+    $('table').innerHTML = html + '</table>';
+    $('table').scrollTop = top;
+    $('table').scrollLeft = left;
+  }
+
+  function ask(question, text, button, action) {
+    show('confirm');
+    $('question').textContent = question;
+    $('picked').textContent = text;
+    $('ok').textContent = button;
+    $('ok').disabled = false;
+    $('ok').onclick = function () {
+      $('ok').disabled = true;
+      $('msg').textContent = '送信しています…';
+      action();
+    };
+  }
+
+  function done(title, text) {
+    changing = null;
+    write(CACHE, null); // 予約が変わったので、前の表は使わない
+    show('done');
+    $('doneTitle').textContent = title;
+    $('doneText').textContent = text;
+  }
+
+  function pick(j, i) {
+    var d = days[j];
+    var time = timeLabel(d.first + i * d.step);
+    var text = d.label + '(' + d.week + ') ' + time + '〜' + timeLabel(d.first + (i + 1) * d.step);
+    var who = profile.shop + '（' + profile.area + '）' + profile.name + '様';
+    ask(changing ? 'この日時に変更しますか？' : 'この日時で予約しますか？',
+      (changing ? changing.text + ' → ' : '') + text + ' ／ ' + who,
+      changing ? '変更する' : '予約する',
+      function () {
+        api({ action: 'book', shop: profile.shop, area: profile.area, name: profile.name, key: profile.key,
+          changeId: changing && changing.id, date: d.date, time: time })
+          .then(function (r) {
+            if (!r.ok) { write(CACHE, null); loadSlots('その枠は埋まってしまいました。別の日時を選んでください'); return; }
+            done(changing ? '日程を変更しました' : '予約しました', text);
+          })
+          .catch(retry);
+      });
+  }
+
+  function askCancel(b) {
+    ask('この予約をキャンセルしますか？', b.text, 'キャンセルする', function () {
+      api({ action: 'cancel', key: profile.key, id: b.id })
+        .then(function () { done('キャンセルしました', b.text); })
+        .catch(retry);
+    });
+  }
+
+  function retry(e) { $('ok').disabled = false; fail(e); }
+  function fail(e) { $('msg').textContent = 'うまくいきませんでした：' + e.message; }
 </script>
 </body>
 </html>
