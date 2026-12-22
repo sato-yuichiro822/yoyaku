@@ -17,5 +17,20 @@
 </head>
 <body>
 <iframe title="打ち合わせ予約" src="https://script.google.com/macros/s/AKfycbyl1vgHtv66SXiyo9K7HarzXNbSi9e3xMvCBSCfch3u2WC7QYr1fDxnc81Luin_goaBxw/exec"></iframe>
+<script>
+  // 中の予約画面から頼まれた登録内容を、このページに保存・返却する
+  var KEY = 'yoyakuProfile';
+  window.addEventListener('message', function (e) {
+    if (!/^https:\/\/[a-z0-9.-]+\.googleusercontent\.com$/.test(e.origin) || !e.data) return;
+    if (e.data.type === 'yoyaku-save') {
+      try { localStorage.setItem(KEY, JSON.stringify(e.data.profile)); } catch (err) {}
+    }
+    if (e.data.type === 'yoyaku-load') {
+      var profile = null;
+      try { profile = JSON.parse(localStorage.getItem(KEY)); } catch (err) {}
+      e.source.postMessage({ type: 'yoyaku-profile', profile: profile }, e.origin);
+    }
+  });
+</script>
 </body>
 </html>
