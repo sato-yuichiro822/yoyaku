@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="予約管理">
+<title>予約管理</title>
+<link rel="apple-touch-icon" href="icon-admin.png">
+<style>
+  html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+  body{font-family:sans-serif;display:flex;flex-direction:column;line-height:1.6}
+  .title{flex:none;padding:12px;background:#24324a;color:#fff;font-weight:bold;display:flex;justify-content:space-between;align-items:center}
+  .title button{background:none;border:1px solid #fff;color:#fff;border-radius:6px;padding:4px 10px;font-size:13px}
+  .tabs{flex:none;display:flex;border-bottom:1px solid #ddd}
+  .tabs button{flex:1;padding:12px 0;border:0;background:#fff;font-size:15px;color:#777;border-bottom:3px solid transparent}
+  .tabs button.on{color:#24324a;font-weight:bold;border-bottom-color:#24324a}
+  #main{flex:1;min-height:0;overflow:auto;padding:4px 12px 24px}
+  .card{border:1px solid #ccc;border-radius:8px;padding:10px;margin:10px 0}
+  .who{font-weight:bold}
+  .small{font-size:13px;color:#666}
+  .warn{font-size:13px;color:#b45309}
+  .btn{display:block;width:100%;box-sizing:border-box;font-size:16px;font-weight:bold;padding:13px;margin-top:8px;border-radius:8px;border:2px solid #24324a;background:#24324a;color:#fff}
+  .btn.sub{background:#fff;color:#555;border-color:#aaa}
+  .row{display:flex;gap:8px}
+  input,select{display:block;width:100%;box-sizing:border-box;font-size:16px;padding:10px;margin:4px 0 8px;background:#fff;border:1px solid #bbb;border-radius:6px}
+  #msg{flex:none;margin:0;padding:6px 12px;font-size:14px;background:#fff8e1}
+  #msg:empty{display:none}
+</style>
+</head>
+<body>
+<div class="title"><span>予約管理</span><button onclick="load()">更新</button></div>
+<div class="tabs" id="tabs"></div>
+<p id="msg"></p>
+<div id="main"></div>
+<script>
+  var API = 'https://script.google.com/macros/s/AKfycbyl1vgHtv66SXiyo9K7HarzXNbSi9e3xMvCBSCfch3u2WC7QYr1fDxnc81Luin_goaBxw/exec';
+  var KEY = 'yoyakuAdminKey', CACHE = 'yoyakuAdminCache';
+  var MARKS = ['①', '②', '③'];
+  var TABS = [['requests', '依頼'], ['visits', '予定'], ['blocks', '予約不可']];
+  var tab = 'requests', data = null, busy = false, latest = 0;
+  var $ = function (id) { return document.getElementById(id); };
+
+  // 合言葉はリンクの # より後ろ（サーバーには送られない）。一度開けば端末に残る
+  var adminKey = location.hash.slice(1);
+  try {
+    if (adminKey) localStorage.setItem(KEY, adminKey);
+    else adminKey = localStorage.getItem(KEY) || '';
+    data = JSON.parse(localStorage.getItem(CACHE));
+  } catch (e) {}
+
+  function api(body) {
+    body.action = 'admin';
+    body.adminKey = adminKey;
+    return fetch(API, { method: 'POST', body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); })
+      .catch(function () { throw new Error('通信できませんでした。「更新」で状況を確認してください'); })
+      .then(function (j) {
+        if (j.error) throw new Error(j.error);
+        return j.result;
+      });
+  }
+
+  function el(parent, tag, text, className) {
+    var e = document.createElement(tag);
+    if (text) e.textContent = text;
+    if (className) e.className = className;
+    parent.appendChild(e);
+    return e;
+  }
+
+  function btn(parent, label, className, onclick) {
+    var b = el(parent, 'button', label, 'btn ' + (className || ''));
+    b.onclick = onclick;
+    return b;
+  }
+
+  function say(text) { $('msg').textContent = text || ''; }
+
+  function load(note) {
+    if (!adminKey) { askKey(); return; }
+    var request = ++latest;
+    busy = false;
+    if (data) draw(); else $('main').textContent = '読み込み中…';
+    say('最新の状況を確認中…');
+    api({ op: 'list' }).then(function (result) {
+      if (request !== latest) return;
+      data = result;
+      try { localStorage.setItem(CACHE, JSON.stringify(result)); } catch (e) {}
+      say(typeof note === 'string' ? note : '');
+      if (!busy) draw(); // 操作の途中なら画面を変えない
+    }).catch(function (e) { if (request === latest) say(e.message); });
+  }
+
+  function askKey() {
+    var main = $('main');
+    main.textContent = '';
+    el(main, 'p', 'メールで届いた管理アプリのリンクを貼り付けてください。');
+    var input = el(main, 'input');
+    btn(main, '登録する', '', function () {
+      var value = input.value.trim();
+      adminKey = value.slice(value.indexOf('#') + 1);
+      if (!adminKey) return;
+      try { localStorage.setItem(KEY, adminKey); } catch (e) {}
+      load();
+    });
+  }
+
+  function draw() {
+    busy = false;
+    var tabs = $('tabs');
+    tabs.textContent = '';
+    TABS.forEach(function (t) {
+      var count = data && t[0] !== 'blocks' ? '（' + data[t[0]].length + '）' : '';
+      var b = el(tabs, 'button', t[1] + count, t[0] === tab ? 'on' : '');
+      b.onclick = function () { tab = t[0]; say(''); draw(); };
+    });
+    $('main').textContent = '';
+    if (!data) return;
+    ({ requests: drawRequests, visits: drawVisits, blocks: drawBlocks })[tab]($('main'));
+  }
+
+  // 「はい／戻る」の確認をはさんで実行する
+  function confirmThen(question, lines, body, done) {
+    busy = true;
+    say('');
+    var main = $('main');
+    main.textContent = '';
+    el(main, 'h3', question);
+    lines.forEach(function (t) { el(main, 'div', t); });
+    var yes = btn(main, 'はい', '', function () {
+      yes.disabled = no.disabled = true;
+      say('処理しています…');
+      api(body).then(function (r) { say(''); done(r); }).catch(function (e) {
+        yes.disabled = no.disabled = false;
+        say(e.message);
+      });
+    });
+    var no = btn(main, '戻る', 'sub', draw);
+  }
+
+  // 終わったあとの画面。LINEに貼る文面をコピーできる
+  function finished(title, line) {
+    busy = true;
+    data = null;
+    try { localStorage.removeItem(CACHE); } catch (e) {}
+    var main = $('main');
+    main.textContent = '';
+    el(main, 'h3', title);
+    if (line) {
+      el(main, 'div', line, 'card').style.whiteSpace = 'pre-line';
+      var copy = btn(main, 'LINE用の文面をコピー', '', function () {
+        navigator.clipboard.writeText(line).then(
+          function () { copy.textContent = 'コピーしました'; },
+          function () { say('コピーできませんでした。文面を長押ししてコピーしてください'); });
+      });
+    }
+    btn(main, '一覧に戻る', 'sub', function () { load(); });
+  }
+
+  function drawRequests(main) {
+    if (!data.requests.length) el(main, 'p', '確認中の依頼はありません。');
+    data.requests.forEach(function (r) {
+      var who = r.shop + ' ' + r.name + '様';
+      var card = el(main, 'div', '', 'card');
+      el(card, 'div', who + '（' + r.area + '）', 'who');
+      if (r.current) el(card, 'div', '日程変更の依頼（今の予定：' + r.current + '）', 'small');
+      r.candidates.forEach(function (c, i) {
+        if (c.past) return;
+        btn(card, MARKS[i] + ' ' + c.text + ' で確定', '', function () {
+          confirmThen('この日時で確定しますか？', [who, c.text], { op: 'approve', id: r.id, index: i }, function (a) {
+            finished('確定して、カレンダーに入れました' + (a.addressFound ? '' : '（住所は手で直してください）'),
+              who + '\nお打ち合わせ、' + a.text + 'で確定いたしました！\nよろしくお願いいたします！');
+          });
+        });
+        if (c.conflict) el(card, 'div', '↑ この時間（移動時間を含む）には予定があります', 'warn');
+      });
+      btn(card, 'どれも難しい', 'sub', function () {
+        confirmThen('この依頼をお断りしますか？', [who, 'お客様の画面に「調整できませんでした」と出ます'], { op: 'reject', id: r.id }, function () {
+          finished('お断りしました',
+            who + '\n申し訳ございません、ご希望の日時の調整が難しい状況です。\nお手数ですが、予約ページから別の日時をお選びいただけますでしょうか？');
+        });
+      });
+    });
+  }
+
+  function drawVisits(main) {
+    el(main, 'p', '今日から60日先までの「＠エリア」の予定です。', 'small');
+    if (!data.visits.length) el(main, 'p', '予定はありません。');
+    data.visits.forEach(function (v) {
+      var card = el(main, 'div', '', 'card');
+      el(card, 'div', v.text, 'who');
+      el(card, 'div', v.title);
+      if (v.place) el(card, 'div', v.place, 'small');
+      if (!v.fromApp) { el(card, 'div', 'カレンダーで入れた予定（変更はカレンダーで）', 'small'); return; }
+      var row = el(card, 'div', '', 'row');
+      btn(row, '日時を変更', '', function () { moveForm(v); });
+      btn(row, 'キャンセル', 'sub', function () {
+        var who = v.title.split('＠')[0];
+        confirmThen('この予定をキャンセルしますか？', [who, v.text], { op: 'cancel', eventId: v.id }, function () {
+          finished('キャンセルして、カレンダーから消しました', who + '\n' + v.text + 'のお打ち合わせは、キャンセルとさせていただきました。');
+        });
+      });
+    });
+  }
+
+  function times(select, value) {
+    for (var m = 11 * 60; m <= 23 * 60 + 30; m += 30) {
+      var t = Math.floor(m / 60) + ':' + ('0' + (m % 60)).slice(-2);
+      select.add(new Option(t, t));
+    }
+    select.value = value;
+  }
+
+  function field(parent, label, tag) {
+    var l = el(parent, 'label', label);
+    return el(l, tag);
+  }
+
+  function moveForm(v) {
+    busy = true;
+    var main = $('main');
+    main.textContent = '';
+    el(main, 'h3', '新しい日時');
+    el(main, 'div', v.title);
+    el(main, 'div', '今：' + v.text, 'small');
+    var date = field(main, '日付', 'input');
+    date.type = 'date';
+    var time = field(main, '開始時間', 'select');
+    times(time, '17:00');
+    var move = function (force) {
+      var who = v.title.split('＠')[0];
+      say('処理しています…');
+      api({ op: 'move', eventId: v.id, date: date.value, time: time.value, force: force }).then(function (r) {
+        if (!r.ok) {
+          say('重なる予定があります：' + r.clash);
+          if (!forceButton) forceButton = btn(main, '重なっても変更する', 'sub', function () { move(true); });
+          return;
+        }
+        say('');
+        finished('日時を変更しました', who + '\nお打ち合わせの日時を ' + r.text + ' に変更させていただきました。\nよろしくお願いいたします！');
+      }).catch(function (e) { say(e.message); });
+    };
+    var forceButton = null;
+    btn(main, 'この日時に変更する', '', function () { move(false); });
+    btn(main, '戻る', 'sub', function () { say(''); draw(); });
+    date.onchange = time.onchange = function () {
+      say('');
+      if (forceButton) { forceButton.remove(); forceButton = null; }
+    };
+  }
+
+  function drawBlocks(main) {
+    var box = el(main, 'div', '', 'card');
+    el(box, 'div', '予約を受けない日・時間を追加', 'who');
+    var date = field(box, '日付', 'input');
+    date.type = 'date';
+    var kind = field(box, '範囲', 'select');
+    kind.add(new Option('終日', 'day'));
+    kind.add(new Option('時間を指定', 'time'));
+    var range = el(box, 'div', '', 'row');
+    var from = field(range, 'ここから', 'select');
+    var to = field(range, 'ここまで', 'select');
+    times(from, '11:00');
+    times(to, '12:00');
+    range.style.display = 'none';
+    kind.onchange = function () { range.style.display = kind.value === 'time' ? '' : 'none'; };
+    var add = btn(box, '追加する', '', function () {
+      if (!date.value) { say('日付を選んでください'); return; }
+      add.disabled = true;
+      say('追加しています…');
+      api({ op: 'block', date: date.value, allDay: kind.value === 'day', from: from.value, to: to.value })
+        .then(function () { load('予約不可を追加しました'); })
+        .catch(function (e) { add.disabled = false; say(e.message); });
+    });
+    box.addEventListener('focusin', function () { busy = true; }); // 入力中に画面が描き直されないようにする
+
+    data.blocks.forEach(function (b) {
+      var card = el(main, 'div', '', 'card');
+      el(card, 'div', b.text, 'who');
+      btn(card, '解除する', 'sub', function () {
+        confirmThen('予約不可を解除しますか？', [b.text], { op: 'unblock', eventId: b.id }, function () {
+          data = null;
+          draw();
+          load('解除しました');
+        });
+      });
+    });
+  }
+
+  draw();
+  load();
+</script>
+</body>
+</html>
