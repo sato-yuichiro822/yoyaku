@@ -96,7 +96,8 @@
   // コード.gs の AREA_GROUPS と同じ並びにする
   var AREAS = ['歌舞伎町', '新宿', '高田馬場・大久保', '中野', '上野', '綾瀬・竹ノ塚・西新井', '蒲田', '川崎', '川崎中部', '武蔵小杉', '元住吉・綱島', '溝の口', '関内', '福富町', '桜木町', '新横浜', '横浜北部', '上大岡・戸塚', '横浜東部', '大和', 'その他'];
   var CACHE = 'yoyakuCache'; // 前回の空き状況。開いてすぐ表示するために残す
-  var latest = 0;
+  var latest = 0, loading = false;
+  var waiting = []; // 確認中の依頼のID。これがある間は、定期的に状況を見に行く
   var KEY = 'yoyakuProfile';
   var profile = null, days = [], changing = null, picks = [];
   var MARKS = ['①', '②', '③'];
@@ -193,22 +194,62 @@
       drawBar();
     }
 
-    api({ action: 'slots', area: profile.area, key: profile.key,
-        changeId: changing && changing.changeId, requestId: changing && changing.requestId })
+    loading = true;
+    fetchSlots()
       .then(function (result) {
         if (request !== latest) return; // 後から出した読み込みがあれば、そちらを使う
-        days = result.days;
-        if (!changing) write(CACHE, { area: profile.area, days: result.days, bookings: result.bookings, requests: result.requests });
-        // 埋まってしまった候補は外す
-        picks = picks.filter(function (p) {
-          return days.some(function (d) { return d.date === p.date && d.slots[p.i]; });
-        });
-        drawBookings(result.bookings, result.requests);
-        draw();
+        loading = false;
+        apply(result);
         $('msg').textContent = typeof note === 'string' ? note : '';
       })
-      .catch(function (e) { if (request === latest) fail(e); });
+      .catch(function (e) { if (request === latest) { loading = false; fail(e); } });
   }
+
+  function fetchSlots() {
+    return api({ action: 'slots', area: profile.area, key: profile.key,
+      changeId: changing && changing.changeId, requestId: changing && changing.requestId });
+  }
+
+  function apply(result) {
+    days = result.days;
+    if (!changing) write(CACHE, { area: profile.area, days: result.days, bookings: result.bookings, requests: result.requests });
+    // 埋まってしまった候補は外す
+    picks = picks.filter(function (p) {
+      return days.some(function (d) { return d.date === p.date && d.slots[p.i]; });
+    });
+    drawBookings(result.bookings, result.requests);
+    draw();
+  }
+
+  function visible(id) { return !$(id).classList.contains('hide'); }
+
+  // 開いたまま、裏で最新の状況に更新する。確認画面の操作中は何もしない
+  function refresh() {
+    var onCalendar = visible('calendar');
+    if (!profile || loading || document.visibilityState !== 'visible' || !(onCalendar || visible('done'))) return;
+    var request = ++latest;
+    var before = waiting.slice();
+    fetchSlots().then(function (result) {
+      if (request !== latest) return;
+      var answered = before.filter(function (id) {
+        return !result.requests.some(function (r) { return r.id === id && r.status === 'pending'; });
+      });
+      if (!onCalendar) {
+        if (!answered.length || !visible('done')) return;
+        show('calendar');
+      }
+      apply(result);
+      if (answered.length) {
+        var rejected = result.requests.some(function (r) { return answered.indexOf(r.id) !== -1; });
+        $('msg').textContent = rejected ? 'ご希望の日時は調整できませんでした' : '日程が確定しました！';
+      } else if ($('msg').textContent === '最新の空き状況を確認中…') {
+        $('msg').textContent = '';
+      }
+    }).catch(function () {}); // 次の回にもう一度試す
+  }
+
+  setInterval(function () { if (waiting.length) refresh(); }, 20000);
+  document.addEventListener('visibilitychange', refresh); // アプリに戻ってきたとき
 
   function element(tag, text, className) {
     var el = document.createElement(tag);
@@ -242,6 +283,7 @@
   }
 
   function drawBookings(bookings, requests) {
+    waiting = requests.filter(function (r) { return r.status === 'pending'; }).map(function (r) { return r.id; });
     $('bookings').innerHTML = '';
     if (changing) return;
     requests.forEach(function (r) {
@@ -360,6 +402,9 @@
         .then(function (r) {
           if (!r.ok) { write(CACHE, null); loadSlots('候補の中に埋まってしまった枠があります。選び直してください'); return; }
           done('候補を送りました', 'まだ確定ではありません。担当が確認して、確定したらLINEでご連絡します。');
+          fetchSlots().then(function (result) {
+            waiting = result.requests.filter(function (x) { return x.status === 'pending'; }).map(function (x) { return x.id; });
+          }).catch(function () {});
         })
         .catch(retry);
     });
