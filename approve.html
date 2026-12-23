@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>予約の承認</title>
+<style>
+  body{font-family:sans-serif;margin:0;padding:16px;line-height:1.7}
+  button{display:block;width:100%;font-size:16px;font-weight:bold;padding:14px;margin-top:12px;border-radius:8px;border:2px solid #e0467c;background:#e0467c;color:#fff}
+  button.sub{background:#fff;color:#555;border-color:#999}
+  .warn{color:#b45309;font-size:13px}
+</style>
+</head>
+<body>
+<h3>予約の承認</h3>
+<div id="info">読み込み中…</div>
+<div id="buttons"></div>
+<p id="msg"></p>
+<script>
+  var API = 'https://script.google.com/macros/s/AKfycbyl1vgHtv66SXiyo9K7HarzXNbSi9e3xMvCBSCfch3u2WC7QYr1fDxnc81Luin_goaBxw/exec';
+  var parts = location.hash.slice(1).split('.');
+  var MARKS = ['①', '②', '③'];
+  var $ = function (id) { return document.getElementById(id); };
+
+  function api(body) {
+    body.id = parts[0];
+    body.token = parts[1];
+    return fetch(API, { method: 'POST', body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); })
+      .catch(function () { throw new Error('通信できませんでした。開き直して、カレンダーもご確認ください'); })
+      .then(function (j) {
+        if (j.error) throw new Error(j.error);
+        return j.result;
+      });
+  }
+
+  function add(parent, tag, text, className) {
+    var el = document.createElement(tag);
+    el.textContent = text;
+    if (className) el.className = className;
+    $(parent).appendChild(el);
+    return el;
+  }
+
+  function finish(title, lines) {
+    $('info').textContent = '';
+    $('buttons').textContent = '';
+    $('msg').textContent = '';
+    add('info', 'h4', title);
+    lines.forEach(function (t) { add('info', 'div', t); });
+  }
+
+  function act(question, body, done) {
+    var buttons = $('buttons').querySelectorAll('button');
+    $('info').textContent = question;
+    $('buttons').textContent = '';
+    var yes = add('buttons', 'button', 'はい');
+    var no = add('buttons', 'button', '戻る', 'sub');
+    no.onclick = load;
+    yes.onclick = function () {
+      yes.disabled = no.disabled = true;
+      $('msg').textContent = '処理しています…';
+      api(body).then(done).catch(function (e) {
+        yes.disabled = no.disabled = false;
+        $('msg').textContent = e.message;
+      });
+    };
+  }
+
+  function load() {
+    $('info').textContent = '読み込み中…';
+    $('buttons').textContent = '';
+    $('msg').textContent = '';
+    api({ action: 'review' }).then(function (r) {
+      $('info').textContent = '';
+      if (r.status !== 'pending') { finish('この依頼は「調整できない」で対応済みです', []); return; }
+      add('info', 'div', r.shop + ' ' + r.name + '様（' + r.area + '）');
+      add('info', 'div', r.change ? '日程変更の依頼です。承認する日時を選んでください。' : '承認する日時を選んでください。');
+      r.candidates.forEach(function (c, i) {
+        if (c.past) return;
+        var b = add('buttons', 'button', MARKS[i] + ' ' + c.text + ' で承認');
+        b.onclick = function () {
+          act(c.text + ' で確定して、カレンダーに入れますか？', { action: 'approve', index: i }, function (a) {
+            var lines = [a.shop + ' ' + a.name + '様', a.text, 'お客様にLINEでご連絡ください。'];
+            if (!a.addressFound) lines.push('※住所が見つからなかったので、予定の場所は手で直してください。');
+            finish('確定して、カレンダーに入れました', lines);
+          });
+        };
+        if (c.conflict) add('buttons', 'div', '↑ 依頼のあとに、この時間（移動時間を含む）に予定が入っています', 'warn');
+      });
+      var none = add('buttons', 'button', 'どれも難しい', 'sub');
+      none.onclick = function () {
+        act('この依頼を「調整できない」にしますか？', { action: 'reject' }, function (a) {
+          finish('お客様の画面に「調整できませんでした」と表示します', [a.shop + ' ' + a.name + '様', 'LINEでもひと言ご連絡ください。']);
+        });
+      };
+    }).catch(function (e) { $('info').textContent = e.message; });
+  }
+
+  load();
+</script>
+</body>
+</html>

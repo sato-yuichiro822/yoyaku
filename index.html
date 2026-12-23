@@ -17,7 +17,7 @@
   #register,#confirm,#done{flex:1;min-height:0;overflow:auto}
   #calendar:not(.hide){flex:1;min-height:0;display:flex;flex-direction:column}
   #calendar h3{margin:8px 0}
-  #bookings{flex:none;max-height:28%;overflow:auto}
+  #bookings{flex:none;max-height:30%;overflow:auto}
   #bookings h3{margin:4px 0}
   #msg{flex:none;margin:6px 0 0;font-size:14px}
   #msg:empty{display:none}
@@ -35,6 +35,12 @@
   td button{width:100%;height:40px;border:0;background:none;color:#e0467c;font-size:18px}
   .x{color:#bbb}
   .back{display:block;width:100%;font-size:16px;font-weight:bold;padding:14px;margin-top:14px;border:2px solid #999;border-radius:8px;background:#fff;color:#555}
+  td button.sel{background:#e0467c;color:#fff;font-weight:bold}
+  #bar{flex:none;margin-top:6px}
+  #bar .main{margin-top:4px}
+  #bar div{font-size:13px}
+  .badge{display:inline-block;font-size:12px;font-weight:bold;border-radius:4px;padding:2px 8px;margin-bottom:4px;background:#e0467c;color:#fff}
+  .badge.wait{background:#fff3cd;color:#7a5b00}
   .hide{display:none}
   .title{flex:none;margin:-10px -12px 8px;padding:12px;background:#e0467c;color:#fff;font-size:16px;font-weight:bold;text-align:center}
   .actions{display:flex;gap:8px;margin-top:8px}
@@ -59,15 +65,19 @@
     <div id="bookings"></div>
     <div id="changing" class="banner hide">
       <span id="changingText"></span>
-      <button class="sub" onclick="stopChange()">変更をやめる</button>
+      <button class="sub" onclick="stopChange()">やめる</button>
     </div>
     <h3 id="heading"></h3>
     <div id="table" class="wrap"></div>
+    <div id="bar" class="hide">
+      <div id="chosen"></div>
+      <button class="main" onclick="review()">この候補を送る</button>
+    </div>
   </div>
 
   <div id="confirm" class="hide">
     <h3 id="question"></h3>
-    <p id="picked"></p>
+    <p id="picked" style="white-space:pre-line;line-height:1.8"></p>
     <button class="main" id="ok"></button>
     <button class="back" onclick="show('calendar')">戻る</button>
   </div>
@@ -88,7 +98,8 @@
   var CACHE = 'yoyakuCache'; // 前回の空き状況。開いてすぐ表示するために残す
   var latest = 0;
   var KEY = 'yoyakuProfile';
-  var profile = null, days = [], changing = null;
+  var profile = null, days = [], changing = null, picks = [];
+  var MARKS = ['①', '②', '③'];
   var $ = function (id) { return document.getElementById(id); };
 
   AREAS.forEach(function (a) { $('area').add(new Option(a, a)); });
@@ -146,6 +157,7 @@
     if (!shop || !name) { $('msg').textContent = '店名とお名前を入力してください'; return; }
     profile = { shop: shop, area: $('area').value, name: name, key: profile && profile.key };
     days = [];
+    picks = [];
     save();
     loadSlots();
   }
@@ -160,31 +172,38 @@
     return c.days.length ? c : null;
   }
 
+  // changing は { changeId: 確定済みの予約, requestId: 確認中の依頼, text: 表示 }
   function loadSlots(note) {
     var request = ++latest;
     show('calendar');
     $('who').textContent = profile.shop + '（' + profile.area + '） ' + profile.name + '様';
-    $('heading').textContent = changing ? '新しい日時を選んでください' : 'ご希望の日時を選んでください';
+    $('heading').textContent = 'ご希望日時を選択（3つまで）';
     $('changing').classList.toggle('hide', !changing);
-    $('changingText').textContent = changing ? changing.text + ' の日程変更中' : '';
+    $('changingText').textContent = changing ? changing.text : '';
     $('bookings').innerHTML = '';
 
     var before = cached();
     if (before) {
       days = before.days;
-      drawBookings(before.bookings);
+      drawBookings(before.bookings, before.requests || []);
       draw();
       $('msg').textContent = '最新の空き状況を確認中…';
     } else {
       $('table').textContent = '読み込み中…（数秒かかります）';
+      drawBar();
     }
 
-    api({ action: 'slots', area: profile.area, key: profile.key, changeId: changing && changing.id })
+    api({ action: 'slots', area: profile.area, key: profile.key,
+        changeId: changing && changing.changeId, requestId: changing && changing.requestId })
       .then(function (result) {
         if (request !== latest) return; // 後から出した読み込みがあれば、そちらを使う
         days = result.days;
-        if (!changing) write(CACHE, { area: profile.area, days: result.days, bookings: result.bookings });
-        drawBookings(result.bookings);
+        if (!changing) write(CACHE, { area: profile.area, days: result.days, bookings: result.bookings, requests: result.requests });
+        // 埋まってしまった候補は外す
+        picks = picks.filter(function (p) {
+          return days.some(function (d) { return d.date === p.date && d.slots[p.i]; });
+        });
+        drawBookings(result.bookings, result.requests);
         draw();
         $('msg').textContent = typeof note === 'string' ? note : '';
       })
@@ -198,30 +217,62 @@
     return el;
   }
 
-  function drawBookings(list) {
+  function button(label, className, onclick) {
+    var el = element('button', label, className);
+    el.onclick = onclick;
+    return el;
+  }
+
+  function card(badge, badgeClass, lines, buttons) {
+    var box = element('div', '', 'card');
+    box.appendChild(element('span', badge, 'badge ' + badgeClass));
+    lines.forEach(function (t) { box.appendChild(element('div', t)); });
+    if (buttons.length) {
+      var actions = element('div', '', 'actions');
+      buttons.forEach(function (b) { actions.appendChild(b); });
+      box.appendChild(actions);
+    }
+    $('bookings').appendChild(box);
+  }
+
+  function startChange(c) {
+    changing = c;
+    picks = [];
+    loadSlots();
+  }
+
+  function drawBookings(bookings, requests) {
     $('bookings').innerHTML = '';
-    if (changing || !list.length) return;
-    $('bookings').appendChild(element('h3', 'ご予約中'));
-    list.forEach(function (b) {
-      var card = element('div', '', 'card');
-      card.appendChild(element('div', b.text));
-      if (b.canChange) {
-        var change = element('button', '日程を変更', 'change');
-        change.onclick = function () { changing = b; loadSlots(); };
-        var remove = element('button', 'キャンセル', 'remove');
-        remove.onclick = function () { askCancel(b); };
-        var actions = element('div', '', 'actions');
-        actions.appendChild(change);
-        actions.appendChild(remove);
-        card.appendChild(actions);
-      } else {
-        card.appendChild(element('div', '当日の変更・キャンセルはLINEでご連絡ください'));
+    if (changing) return;
+    requests.forEach(function (r) {
+      var lines = r.candidates.map(function (c, i) { return MARKS[i] + ' ' + c.text; });
+      if (r.status === 'rejected') {
+        card('調整できませんでした', 'wait', lines.concat('お手数ですが、別の日時をお選びください'), [
+          button('閉じる', 'remove', function () { askRemove('withdraw', r.id, 'このお知らせを閉じますか？', lines.join('\n'), '閉じる'); })
+        ]);
+        return;
       }
-      $('bookings').appendChild(card);
+      card(r.changeId ? '日程変更を確認中' : '確認中', 'wait', lines, [
+        button('選び直す', 'change', function () {
+          startChange({ changeId: r.changeId, requestId: r.id, text: '候補を選び直しています' });
+        }),
+        button('取り下げる', 'remove', function () { askRemove('withdraw', r.id, 'この依頼を取り下げますか？', lines.join('\n'), '取り下げる'); })
+      ]);
+    });
+    bookings.forEach(function (b) {
+      var moving = requests.some(function (r) { return r.changeId === b.id && r.status === 'pending'; });
+      var buttons = [];
+      if (b.canChange) {
+        if (!moving) buttons.push(button('日程を変更', 'change', function () {
+          startChange({ changeId: b.id, text: b.text + ' の日程変更中' });
+        }));
+        buttons.push(button('キャンセル', 'remove', function () { askRemove('cancel', b.id, 'この予約をキャンセルしますか？', b.text, 'キャンセルする'); }));
+      }
+      card('確定', '', b.canChange ? [b.text] : [b.text, '当日の変更・キャンセルはLINEでご連絡ください'], buttons);
     });
   }
 
-  function stopChange() { changing = null; loadSlots(); }
+  function stopChange() { startChange(null); }
 
   function timeLabel(min) { return Math.floor(min / 60) + ':' + ('0' + (min % 60)).slice(-2); }
 
@@ -237,8 +288,9 @@
     for (var i = 0; i < days[0].slots.length; i++) {
       html += '<tr><th>' + timeLabel(days[0].first + i * days[0].step) + '</th>';
       for (var j = 0; j < days.length; j++) {
+        var n = pickIndex(days[j].date, i);
         html += days[j].slots[i]
-          ? '<td class="' + cls[j] + '"><button onclick="pick(' + j + ',' + i + ')">◎</button></td>'
+          ? '<td class="' + cls[j] + '"><button class="' + (n < 0 ? '' : 'sel') + '" onclick="pick(' + j + ',' + i + ')">' + (n < 0 ? '◎' : MARKS[n]) + '</button></td>'
           : '<td class="x' + cls[j] + '">×</td>';
       }
       html += '</tr>';
@@ -248,6 +300,7 @@
     $('table').innerHTML = html + '</table>';
     $('table').scrollTop = top;
     $('table').scrollLeft = left;
+    drawBar();
   }
 
   function ask(question, text, button, action) {
@@ -265,35 +318,60 @@
 
   function done(title, text) {
     changing = null;
+    picks = [];
     write(CACHE, null); // 予約が変わったので、前の表は使わない
     show('done');
     $('doneTitle').textContent = title;
     $('doneText').textContent = text;
   }
 
-  function pick(j, i) {
-    var d = days[j];
-    var time = timeLabel(d.first + i * d.step);
-    var text = d.label + '(' + d.week + ') ' + time + '〜' + timeLabel(d.first + (i + 1) * d.step);
-    var who = profile.shop + '（' + profile.area + '）' + profile.name + '様';
-    ask(changing ? 'この日時に変更しますか？' : 'この日時で予約しますか？',
-      (changing ? changing.text + ' → ' : '') + text + ' ／ ' + who,
-      changing ? '変更する' : '予約する',
-      function () {
-        api({ action: 'book', shop: profile.shop, area: profile.area, name: profile.name, key: profile.key,
-          changeId: changing && changing.id, date: d.date, time: time })
-          .then(function (r) {
-            if (!r.ok) { write(CACHE, null); loadSlots('その枠は埋まってしまいました。別の日時を選んでください'); return; }
-            done(changing ? '日程を変更しました' : '予約しました', text);
-          })
-          .catch(retry);
-      });
+  function pickIndex(date, i) {
+    for (var n = 0; n < picks.length; n++) if (picks[n].date === date && picks[n].i === i) return n;
+    return -1;
   }
 
-  function askCancel(b) {
-    ask('この予約をキャンセルしますか？', b.text, 'キャンセルする', function () {
-      api({ action: 'cancel', key: profile.key, id: b.id })
-        .then(function () { done('キャンセルしました', b.text); })
+  function pick(j, i) {
+    var d = days[j];
+    var n = pickIndex(d.date, i);
+    $('msg').textContent = '';
+    if (n >= 0) picks.splice(n, 1);
+    else if (picks.length >= MARKS.length) { $('msg').textContent = '候補は3つまでです。外すには、選んだマスをもう一度押してください'; return; }
+    else {
+      var time = timeLabel(d.first + i * d.step);
+      picks.push({ date: d.date, i: i, time: time,
+        text: d.label + '(' + d.week + ') ' + time + '〜' + timeLabel(d.first + (i + 1) * d.step) });
+    }
+    draw();
+  }
+
+  function drawBar() {
+    $('bar').classList.toggle('hide', !picks.length);
+    $('chosen').textContent = picks.map(function (p, n) { return MARKS[n] + p.text; }).join('　');
+  }
+
+  // 送る前の確認
+  function review() {
+    var list = picks.map(function (p, n) { return MARKS[n] + ' ' + p.text; }).join('\n');
+    var who = profile.shop + '（' + profile.area + '）' + profile.name + '様';
+    ask('この候補を送りますか？', list + '\n' + who, '送る', function () {
+      api({ action: 'request', shop: profile.shop, area: profile.area, name: profile.name, key: profile.key,
+        changeId: changing && changing.changeId, requestId: changing && changing.requestId,
+        candidates: picks.map(function (p) { return { date: p.date, time: p.time }; }) })
+        .then(function (r) {
+          if (!r.ok) { write(CACHE, null); loadSlots('候補の中に埋まってしまった枠があります。選び直してください'); return; }
+          done('候補を送りました', 'まだ確定ではありません。担当が確認して、確定したらLINEでご連絡します。');
+        })
+        .catch(retry);
+    });
+  }
+
+  function askRemove(action, id, question, text, label) {
+    ask(question, text, label, function () {
+      api({ action: action, key: profile.key, id: id })
+        .then(function () {
+          if (action === 'cancel') done('キャンセルしました', text);
+          else { write(CACHE, null); loadSlots(); }
+        })
         .catch(retry);
     });
   }
