@@ -98,6 +98,7 @@
   var CACHE = 'yoyakuCache'; // 前回の空き状況。開いてすぐ表示するために残す
   var latest = 0, loading = false;
   var waiting = []; // 確認中の依頼のID。これがある間は、定期的に状況を見に行く
+  var booked = []; // 画面に出ている確定済みの予約のID
   var KEY = 'yoyakuProfile';
   var profile = null, days = [], changing = null, picks = [];
   var MARKS = ['①', '②', '③'];
@@ -228,7 +229,7 @@
     var onCalendar = visible('calendar');
     if (!profile || loading || document.visibilityState !== 'visible' || !(onCalendar || visible('done'))) return;
     var request = ++latest;
-    var before = waiting.slice();
+    var before = waiting.slice(), shown = booked.slice();
     fetchSlots().then(function (result) {
       if (request !== latest) return;
       var answered = before.filter(function (id) {
@@ -239,7 +240,12 @@
         show('calendar');
       }
       apply(result);
-      if (answered.length) {
+      var removed = shown.some(function (id) {
+        return !result.bookings.some(function (b) { return b.id === id; });
+      });
+      if (removed) {
+        $('msg').textContent = '取り消された予定があります';
+      } else if (answered.length) {
         var rejected = result.requests.some(function (r) { return answered.indexOf(r.id) !== -1; });
         $('msg').textContent = rejected ? 'ご希望の日時は調整できませんでした' : '日程が確定しました！';
       } else if ($('msg').textContent === '最新の空き状況を確認中…') {
@@ -249,6 +255,7 @@
   }
 
   setInterval(function () { if (waiting.length) refresh(); }, 20000);
+  setInterval(function () { if (!waiting.length && booked.length) refresh(); }, 60000);
   document.addEventListener('visibilitychange', refresh); // アプリに戻ってきたとき
 
   function element(tag, text, className) {
@@ -284,6 +291,7 @@
 
   function drawBookings(bookings, requests) {
     waiting = requests.filter(function (r) { return r.status === 'pending'; }).map(function (r) { return r.id; });
+    booked = bookings.map(function (b) { return b.id; });
     $('bookings').innerHTML = '';
     if (changing) return;
     requests.forEach(function (r) {
@@ -413,8 +421,13 @@
   function askRemove(action, id, question, text, label) {
     ask(question, text, label, function () {
       api({ action: action, key: profile.key, id: id })
-        .then(function () {
-          if (action === 'cancel') done('キャンセルしました', text);
+        .then(function (r) {
+          if (action === 'cancel' && r.already) {
+            booked = [];
+            write(CACHE, null);
+            loadSlots('この予約は、すでに取り消されています');
+          }
+          else if (action === 'cancel') done('キャンセルしました', text);
           else { write(CACHE, null); loadSlots(); }
         })
         .catch(retry);
